@@ -204,8 +204,21 @@ class SemanticGateway:
         # --------------------------------------------------
         # STAGE 3: Semantic MCP Tool Pruning (30 -> Top 3)
         # --------------------------------------------------
-        pruned_tools, prune_stats = self.pruner.prune(prompt, top_k=3)
-        openai_tools = self.tool_executor.to_openai_tools(pruned_tools) if enable_mcp_tools else None
+        if enable_mcp_tools:
+            pruned_tools, prune_stats = self.pruner.prune(prompt, top_k=3)
+            openai_tools = self.tool_executor.to_openai_tools(pruned_tools)
+            mcp_tools_registered = prune_stats.total_tools_registered
+            mcp_tools_selected = prune_stats.selected_tool_names
+            mcp_tokens_saved = prune_stats.tokens_saved
+            mcp_token_reduction_pct = prune_stats.token_reduction_pct
+            mcp_pruning_latency_ms = prune_stats.pruning_latency_ms
+        else:
+            openai_tools = None
+            mcp_tools_registered = len(self.pruner.tools)
+            mcp_tools_selected = []
+            mcp_tokens_saved = 0
+            mcp_token_reduction_pct = 0.0
+            mcp_pruning_latency_ms = 0.0
 
         # --------------------------------------------------
         # STAGE 4: Complexity Routing & LLM Execution
@@ -318,7 +331,10 @@ class SemanticGateway:
                     continue
             else:
                 final_model = "DEGRADED_CIRCUIT_OPEN"
-                output_text = "All upstream LLM providers are currently unreachable. Circuit is OPEN."
+                output_text = (
+                    "All upstream LLM providers failed and the circuit breaker is OPEN. "
+                    f"Failure chain: {fallback_reason}"
+                )
 
         inf_ms = (time.perf_counter() - inf_start) * 1000
         total_ms = (time.perf_counter() - pipeline_start) * 1000
@@ -328,7 +344,7 @@ class SemanticGateway:
             self.cache.store(prompt, output_text.strip(), tool_called=mcp_tool_called)
 
         # Calculate FinOps cost saved (including saved MCP schema tokens!)
-        total_saved_prompt_tokens = prompt_tokens + prune_stats.tokens_saved
+        total_saved_prompt_tokens = prompt_tokens + mcp_tokens_saved
         frontier_cost = ((total_saved_prompt_tokens * 5.0) + (completion_tokens * 15.0)) / 1_000_000
         actual_simulated_cost = (
             ((prompt_tokens * 0.05) + (completion_tokens * 0.08)) / 1_000_000
@@ -346,11 +362,11 @@ class SemanticGateway:
                 cache_hit=False,
                 cache_similarity=cache_sim,
                 cache_latency_ms=cache_ms,
-                mcp_tools_registered=prune_stats.total_tools_registered,
-                mcp_tools_selected=prune_stats.selected_tool_names,
-                mcp_schema_tokens_saved=prune_stats.tokens_saved,
-                mcp_token_reduction_pct=prune_stats.token_reduction_pct,
-                mcp_pruning_latency_ms=prune_stats.pruning_latency_ms,
+                mcp_tools_registered=mcp_tools_registered,
+                mcp_tools_selected=mcp_tools_selected,
+                mcp_schema_tokens_saved=mcp_tokens_saved,
+                mcp_token_reduction_pct=mcp_token_reduction_pct,
+                mcp_pruning_latency_ms=mcp_pruning_latency_ms,
                 mcp_tool_called=mcp_tool_called,
                 mcp_tool_args=mcp_tool_args,
                 mcp_tool_output=mcp_tool_output,
